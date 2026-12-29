@@ -1,0 +1,164 @@
+<?php
+
+namespace App\Filament\Resources\Olts\Schemas;
+
+use App\Filament\Resources\Concerns\LiveFormPreview;
+use App\Models\Device;
+use App\Models\Olt;
+use Closure;
+use Filament\Forms\Components\Hidden;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\ViewField;
+use Filament\Schemas\Components\Grid;
+use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
+use Filament\Schemas\Schema;
+use Illuminate\Database\Eloquent\Builder;
+
+class OltForm
+{
+    public static function configure(Schema $schema): Schema
+    {
+        return $schema
+            ->columns(1)
+            ->components([
+                Section::make('OLT details')
+                    ->description('Enter the OLT identity, assigned device, and management address.')
+                    ->schema([
+                        TextInput::make('olt_name')
+                            ->label('OLT Name')
+                            ->live(debounce: 300)
+                            ->required()
+                            ->maxLength(100)
+                            ->unique(ignoreRecord: true),
+                        Select::make('device_id')
+                            ->label('Device')
+                            ->relationship('device', 'device_model', fn (Builder $query): Builder => $query
+                                ->whereIn('device_code', ['OLT-X7', 'OLT-X2'])
+                                ->where('status', 'ACTIVE'))
+                            ->getOptionLabelFromRecordUsing(fn (Device $record): string => "{$record->manufacturer} {$record->device_model} ({$record->device_code})")
+                            ->searchable(['manufacturer', 'device_model', 'device_code'])
+                            ->preload()
+                            ->live()
+                            ->afterStateUpdated(function (?string $state, Set $set): void {
+                                $device = Device::query()->find($state);
+                                $slots = min(20, max(0, $device?->default_slots_per_frame ?? 0));
+                                $ports = min(32, max(0, $device?->default_ports_per_slot ?? 0));
+
+                                $set('total_frames', 1);
+                                $set('slots_per_frame', $slots);
+                                $set('ports_per_slot', $ports);
+                                $set('total_ports', $slots * $ports);
+                            }),
+                        Hidden::make('total_frames')
+                            ->default(1)
+                            ->dehydrateStateUsing(fn (): int => 1)
+                            ->rules(fn (?Olt $record): array => [
+                                function (string $attribute, mixed $value, Closure $fail) use ($record): void {
+                                    if ($record?->lcps()->where('frame', '>=', 1)->exists()) {
+                                        $fail('This OLT has LCP assignments outside fixed Frame 0 and cannot be saved with a single frame.');
+                                    }
+                                },
+                            ]),
+                        TextInput::make('olt_ip')
+                            ->label('IP Address')
+                            ->live(debounce: 300)
+                            ->ip()
+                            ->required()
+                            ->maxLength(50)
+                            ->unique(ignoreRecord: true),
+                    ])->columns(2),
+                Section::make('Map location')
+                    ->description('Choose the OLT position on the map.')
+                    ->schema([
+                        Hidden::make('location')
+                            ->required(),
+                        ViewField::make('location_picker')
+                            ->label('Map location')
+                            ->view('filament.forms.components.location-picker')
+                            ->viewData(fn (Get $get): array => [
+                                'locationPickerAddress' => $get('location'),
+                                'locationPickerAddressField' => 'location',
+                                'locationPickerLatitude' => $get('latitude'),
+                                'locationPickerLongitude' => $get('longitude'),
+                            ])
+                            ->dehydrated(false)
+                            ->columnSpanFull(),
+                        Hidden::make('latitude')
+                            ->rules(['nullable', 'numeric', 'between:-90,90'])
+                            ->default(null),
+                        Hidden::make('longitude')
+                            ->rules(['nullable', 'numeric', 'between:-180,180'])
+                            ->default(null),
+                    ]),
+                Section::make('Port capacity and status')
+                    ->description('Review the chassis capacity and operational status.')
+                    ->schema([
+                        Grid::make(2)->schema([
+                            TextInput::make('frame_number')
+                                ->label('Frame')
+                                ->default(0)
+                                ->readOnly()
+                                ->dehydrated(false)
+                                ->helperText('Huawei OLT chassis use Frame 0.'),
+                            TextInput::make('slots_per_frame')
+                                ->label('Slots per frame')
+                                ->required()
+                                ->numeric()
+                                ->integer()
+                                ->minValue(0)
+                                ->maxValue(20)
+                                ->default(0)
+                                ->helperText('Maximum 20 slots. LCP slot numbering starts at 1.')
+                                ->rules(fn (?Olt $record): array => [
+                                    function (string $attribute, mixed $value, Closure $fail) use ($record): void {
+                                        if ($record?->lcps()->where('slot', '>', (int) $value)->exists()) {
+                                            $fail('The slot capacity cannot be reduced below an existing LCP assignment.');
+                                        }
+                                    },
+                                ])
+                                ->live()
+                                ->afterStateUpdated(fn (Get $get, Set $set) => $set('total_ports', (int) $get('slots_per_frame') * (int) $get('ports_per_slot'))),
+                            TextInput::make('ports_per_slot')
+                                ->label('Ports per slot')
+                                ->required()
+                                ->numeric()
+                                ->integer()
+                                ->minValue(0)
+                                ->maxValue(32)
+                                ->default(0)
+                                ->helperText('Maximum 32 ports per slot. OLT port numbers start at 0.')
+                                ->rules(fn (?Olt $record): array => [
+                                    function (string $attribute, mixed $value, Closure $fail) use ($record): void {
+                                        if ($record?->lcps()->where('port', '>=', (int) $value)->exists()) {
+                                            $fail('The port capacity cannot be reduced below an existing LCP assignment.');
+                                        }
+                                    },
+                                ])
+                                ->live()
+                                ->afterStateUpdated(fn (Get $get, Set $set) => $set('total_ports', (int) $get('slots_per_frame') * (int) $get('ports_per_slot'))),
+                            TextInput::make('total_ports')
+                                ->label('Total Ports')
+                                ->required()
+                                ->numeric()
+                                ->integer()
+                                ->minValue(0)
+                                ->readOnly()
+                                ->dehydrated()
+                                ->helperText('Calculated as slots per frame times ports per slot.')
+                                ->default(0),
+                            Select::make('status')
+                                ->options([
+                                    'ACTIVE' => 'Active',
+                                    'INACTIVE' => 'Inactive',
+                                ])
+                                ->default('ACTIVE')
+                                ->required(),
+                        ]),
+                    ]),
+                LiveFormPreview::make(['olt_name' => 'OLT name', 'olt_ip' => 'IP address', 'location' => 'Location', 'total_ports' => 'Total ports', 'status' => 'Status']),
+            ]);
+    }
+}

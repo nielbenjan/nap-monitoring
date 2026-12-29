@@ -1,0 +1,58 @@
+@import 'tailwindcss';
+
+[x-cloak] {
+    display: none !important;
+}
+
+/* Keep Filament page and table containers shrinkable at every browser zoom level. */
+.fi-main-ctn,
+.fi-main,
+.fi-page,
+.fi-page-content,
+.fi-section,
+.fi-section-content-ctn,
+.fi-section-content,
+.fi-ta-ctn,
+.fi-ta-content {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.fi-page-content {
+    width: 100%;
+}
+
+.fi-page-content img,
+.fi-page-content iframe,
+.fi-page-content video {
+    max-width: 100%;
+}
+
+[data-role-access-list] {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+
+[data-role-access-page] {
+    min-width: 0;
+}
+
+[data-role-access-page] [data-access-dropdown] > div {
+    width: 100%;
+}
+
+[data-role-access-page] [data-access-dropdown] label {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+@source '../views/**/*.blade.php';
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+@source '../../storage/framework/views/*.php';
+
+@custom-variant dark (&:where(.dark, .dark *, .dark-mode, .dark-mode *));
+
+@theme {
+    --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+        'Segoe UI Symbol', 'Noto Color Emoji';
+}
